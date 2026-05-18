@@ -1,0 +1,1008 @@
+{
+  "name": "Final Leadership Extractor v14 - Snov.io & Apollo Data Enrichment",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "t1",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -2400,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_INPUT_GOOGLE_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1"
+        },
+        "options": {}
+      },
+      "id": "r1",
+      "name": "Google Sheets - Read Companies",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -2200,
+        100
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "YOUR_GOOGLE_SHEETS_OAUTH2_ID",
+          "name": "Google Sheets OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "\nconst allItems = $input.all();\nlet testRow = null;\ntry {\n  const triggerJson = $('Manual Trigger').first().json;\n  testRow = triggerJson.row_id || triggerJson.row_number || null;\n} catch (e) {}\n\nif (!testRow) return allItems;\n\ntestRow = parseInt(testRow, 10);\nconst index = testRow - 2;\n\nif (index >= 0 && index < allItems.length) {\n  return [{ json: { ...allItems[index].json, test_mode: true } }];\n} else if (testRow > 0 && testRow <= allItems.length) {\n  return [{ json: { ...allItems[testRow - 1].json, test_mode: true } }];\n}\nreturn allItems;\n"
+      },
+      "id": "f1",
+      "name": "Code - Filter by Row ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2000,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "l1",
+      "name": "Loop Over Items",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -1800,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "\nconst item = $json;\nconst website = item.website_url || '';\nlet domain = website.trim().replace(/^(https?:\\/\\/)?(www\\.)?/i, '').split('/')[0];\nlet domainList = [domain];\n\nif (domain.match(/\\.(shop|store|co|net|io|us|uk|ca|biz|info)$/i)) {\n  const base = domain.split('.')[0];\n  domainList.push(base + '.com');\n}\n\nreturn { json: { ...item, website_url: website, domain: domain, domain_list: domainList } };\n"
+      },
+      "id": "prep1",
+      "name": "Prepare Company Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1600,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/apify~website-content-crawler/run-sync-get-dataset-items",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "token",
+              "value": "YOUR_APIFY_API_TOKEN"
+            },
+            {
+              "name": "timeout",
+              "value": "60"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ \"startUrls\": [{ \"url\": $json.website_url || \"\" }], \"maxCrawlPages\": 3, \"crawlerType\": \"cheerio\", \"htmlTransformer\": \"readableText\" }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "apify1",
+      "name": "Apify Website Scraper",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1400,
+        100
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "\nconst orig = $('Prepare Company Data').first().json;\nconst allItems = $input.all();\nconst text = allItems.map(i => i.json.text || i.json.markdown || '').join(' ').substring(0, 80000);\n\nconst nameRegex = /([A-Z][a-z]+\\s[A-Z][a-z]+(?:\\s[A-Z][a-z]+)?).{0,40}?\\b(CEO|Founder|President|Managing Director|Owner|CTO|COO)\\b/i;\nconst match = text.match(nameRegex);\n\nreturn [{\n  json: {\n    ...orig,\n    extracted_executive_name: match ? match[1].trim() : '',\n    extracted_executive_title: match ? match[2] : '',\n    visible_text_snippet: text.substring(0, 200)\n  }\n}];\n"
+      },
+      "id": "extract1",
+      "name": "Extract Executives",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1200,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apollo.io/v1/mixed_people/api_search",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Api-Key",
+              "value": "YOUR_APOLLO_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ \"q_organization_domains\": $json.domain_list.join(\"\\n\"), \"person_titles\": [\"CEO\",\"Founder\",\"President\",\"Managing Director\"], \"page\": 1, \"per_page\": 1 }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "apollo1",
+      "name": "Apollo People Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1200,
+        100
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "\nconst orig = $('Extract Executives').first().json;\nconst p = ($json.people || [])[0] || {};\n\nreturn {\n  json: {\n    ...orig,\n    apollo_person_id: p.id || '',\n    company_name: p.organization?.name || orig.company_name,\n    executive_title: p.title || orig.extracted_executive_title\n  }\n};\n"
+      },
+      "id": "extractapollo",
+      "name": "Extract Apollo ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1000,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apollo.io/v1/people/match",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Api-Key",
+              "value": "YOUR_APOLLO_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ \"id\": $json.apollo_person_id }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "apolloreveal",
+      "name": "Apollo Reveal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -800,
+        100
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "\nconst orig = $('Extract Apollo ID').first().json;\nconst p = $json.person || {};\n\nreturn {\n  json: {\n    company_name: orig.company_name,\n    website_url: orig.website_url,\n    domain: orig.domain,\n    executive_name: p.first_name ? `${p.first_name} ${p.last_name || ''}`.trim() : orig.extracted_executive_name,\n    executive_title: orig.executive_title,\n    linkedin_url: p.linkedin_url || '',\n    verified_email: p.email || '',\n    source: 'apollo'\n  }\n};\n"
+      },
+      "id": "parseapollo",
+      "name": "Parse Apollo Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -600,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "typeValidation": "none"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.verified_email || '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "apolloif",
+      "name": "IF - Apollo Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -400,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://google.serper.dev/search",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-KEY",
+              "value": "YOUR_SERPER_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ \"q\": ($json.executive_name || \"CEO\") + \" \\\"\" + $json.company_name + \"\\\" site:linkedin.com/in\", \"num\": 5 }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "serper1",
+      "name": "Serper LinkedIn Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -600,
+        250
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "\nconst orig = $('Parse Apollo Results').first().json;\nconst organic = $json.organic || [];\n\nlet linkedin = orig.linkedin_url || '';\nlet title = '';\nlet snippet = '';\n\nfor (const r of organic){\n  if((r.link || '').includes('linkedin.com/in/')){\n    linkedin = r.link;\n    title = r.title || '';\n    snippet = r.snippet || '';\n    break;\n  }\n}\n\nlet cleanName = '';\nlet extractedTitle = orig.executive_title;\n\nif (title) {\n  cleanName = title.split('|')[0].split('-')[0].split(',')[0].trim();\n  \n  if (!extractedTitle || extractedTitle === 'empty') {\n    const titleRegex = /(CEO|Founder|President|Director|Owner|CTO|COO|Chief|Head|Manager|VP|Partner|Executive)/i;\n    let targetCompany = (orig.company_name || \"\").toLowerCase();\n    \n    let snippetRole = \"\";\n    if (snippet.includes(\"Experience:\")) {\n      let expSection = snippet.split(\"Experience:\")[1];\n      let experiences = expSection.split(/[\\.·]/);\n      \n      // Context-aware: Find the role attached to our target company\n      for (let exp of experiences) {\n        if (targetCompany && exp.toLowerCase().includes(targetCompany)) {\n          let potentialRole = exp.split(' at ')[0].split(' - ')[0].split('|')[0].trim();\n          if (titleRegex.test(potentialRole)) {\n            snippetRole = potentialRole;\n            break;\n          }\n        }\n      }\n      \n      // Fallback: If no company match, take the first valid role\n      if (!snippetRole && experiences.length > 0) {\n         let firstExp = experiences[0].split(' at ')[0].split(' - ')[0].split('|')[0].trim();\n         if (titleRegex.test(firstExp)) snippetRole = firstExp;\n      }\n    }\n    \n    let titleRole = \"\";\n    let titleParts = title.split('-');\n    if (titleParts.length > 1) {\n      titleRole = titleParts[1].split('|')[0].split(',')[0].split(' at ')[0].trim();\n    }\n\n    // Headline-First priority if it matches the target company, otherwise snippet context, otherwise headline fallback\n    if (titleRole && titleRegex.test(titleRole) && title.toLowerCase().includes(targetCompany)) {\n      extractedTitle = titleRole;\n    } else if (snippetRole) {\n      extractedTitle = snippetRole;\n    } else if (titleRole && titleRegex.test(titleRole)) {\n      extractedTitle = titleRole;\n    } else {\n      extractedTitle = \"CEO/Founder\"; // fallback\n    }\n  }\n}\nconst execName = cleanName || orig.executive_name;\nconst parts = execName.split(' ');\n\nreturn {\n  json: {\n    ...orig,\n    executive_name: execName,\n    executive_title: extractedTitle,\n    first_name: parts[0] || '',\n    last_name: parts.slice(1).join(' ').trim() || '',\n    linkedin_url: linkedin,\n    source: cleanName ? 'serper' : orig.source\n  }\n};\n"
+      },
+      "id": "parseserper",
+      "name": "Parse Serper Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -400,
+        250
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.prospeo.io/enrich-person",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-KEY",
+              "value": "YOUR_PROSPEO_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ \"only_verified_email\": true, \"data\": { \"full_name\": $json.executive_name || \"\", \"company_website\": $json.domain || \"\", \"company_name\": $json.company_name || \"\" } }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "prospeo1",
+      "name": "Prospeo Enrichment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -200,
+        250
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "\nconst orig = $('Parse Serper Results').first().json;\nconst prospeo = $json;\n\nlet email = '';\n\n// Check the new Prospeo /enrich-person payload structure first\nif (prospeo.person && prospeo.person.email && prospeo.person.email.email) {\n  email = prospeo.person.email.email;\n} \n// Fallbacks for older endpoints just in case\nelse if (prospeo.response && prospeo.response.email) {\n  email = prospeo.response.email;\n}\nelse if (prospeo.email) {\n  email = prospeo.email;\n}\nelse if (prospeo.data && prospeo.data.email) {\n  email = prospeo.data.email;\n}\n\nreturn {\n  json: {\n    ...orig,\n    verified_email: email,\n    source: email ? 'prospeo' : orig.source\n  }\n};\n"
+      },
+      "id": "parseprospeo",
+      "name": "Parse Prospeo Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        250
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "typeValidation": "none"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.verified_email || '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "prospeoif",
+      "name": "IF - Prospeo Email Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        200,
+        250
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.snov.io/v1/oauth/access_token",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ \"grant_type\": \"client_credentials\", \"client_id\": \"YOUR_SNOV_CLIENT_ID\", \"client_secret\": \"YOUR_SNOV_CLIENT_SECRET\" }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "snovauth",
+      "name": "Snov Auth",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        400,
+        350
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.snov.io/v1/get-emails-from-names",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ \"domain\": $(\"Parse Serper Results\").first().json.domain, \"firstName\": $(\"Parse Serper Results\").first().json.first_name, \"lastName\": $(\"Parse Serper Results\").first().json.last_name }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "snovsearch",
+      "name": "Snov Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        600,
+        350
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "\nconst orig = $('Parse Prospeo Results').first().json;\nconst snov = $json;\n\nlet email = '';\nif (snov && snov.data && snov.data.emails && snov.data.emails.length > 0) {\n  email = snov.data.emails[0].email;\n}\n\nreturn {\n  json: {\n    ...orig,\n    verified_email: email || orig.verified_email,\n    source: email ? 'snov' : orig.source\n  }\n};\n"
+      },
+      "id": "parsesnov",
+      "name": "Parse Snov Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        350
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "typeValidation": "none"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.verified_email || '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "ifsnov",
+      "name": "IF - Snov Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        350
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.hunter.io/v2/email-finder",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "domain",
+              "value": "={{ $('Parse Serper Results').first().json.domain }}"
+            },
+            {
+              "name": "first_name",
+              "value": "={{ $('Parse Serper Results').first().json.first_name }}"
+            },
+            {
+              "name": "last_name",
+              "value": "={{ $('Parse Serper Results').first().json.last_name }}"
+            },
+            {
+              "name": "api_key",
+              "value": "YOUR_HUNTER_API_KEY"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "hunterfinder",
+      "name": "Hunter Email Finder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        450
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "typeValidation": "none"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.data?.email || '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "ifhunter",
+      "name": "IF - Hunter Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        450
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.hunter.io/v2/email-verifier",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "email",
+              "value": "={{ $json.data.email }}"
+            },
+            {
+              "name": "api_key",
+              "value": "YOUR_HUNTER_API_KEY"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "hunterverify",
+      "name": "Hunter Email Verifier",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1600,
+        350
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "\nconst orig = $('Parse Snov Results').first() ? $('Parse Snov Results').first().json : $('Parse Prospeo Results').first().json;\nconst finderData = $('Hunter Email Finder').first()?.json || {};\n\nlet email = '';\nif ($json && $json.data && $json.data.status === 'valid') {\n  email = $json.data.email;\n} else if (finderData && finderData.data && finderData.data.email) {\n  email = finderData.data.email;\n}\n\nreturn {\n  json: {\n    ...orig,\n    verified_email: email || orig.verified_email,\n    source: email ? 'hunter' : orig.source\n  }\n};\n"
+      },
+      "id": "parsehunter",
+      "name": "Parse Hunter Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        450
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "\nconst item = $json;\nconst origCompany = $('Prepare Company Data').first().json.company_name;\n\nreturn {\n  json: {\n    \"Company Name\": origCompany || item.company_name || '',\n    \"Website URL\": item.website_url || '',\n    \"Person Name\": item.executive_name || item.extracted_executive_name || '',\n    \"Designation\": item.executive_title || item.extracted_executive_title || '',\n    \"LinkedIn URL\": item.linkedin_url || '',\n    \"Email\": item.verified_email || ''\n  }\n};\n"
+      },
+      "id": "normalize",
+      "name": "Unified Schema Normalization",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_OUTPUT_GOOGLE_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Results"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Company Name": "={{ $json['Company Name'] }}",
+            "Website URL": "={{ $json['Website URL'] }}",
+            "Person Name": "={{ $json['Person Name'] }}",
+            "Designation": "={{ $json['Designation'] }}",
+            "LinkedIn URL": "={{ $json['LinkedIn URL'] }}",
+            "Email": "={{ $json['Email'] }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "write1",
+      "name": "Google Sheets - Write Results",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        1400,
+        200
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "YOUR_GOOGLE_SHEETS_OAUTH2_ID",
+          "name": "Google Sheets OAuth2 API"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets - Read Companies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Sheets - Read Companies": {
+      "main": [
+        [
+          {
+            "node": "Code - Filter by Row ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Filter by Row ID": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Prepare Company Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Company Data": {
+      "main": [
+        [
+          {
+            "node": "Apify Website Scraper",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify Website Scraper": {
+      "main": [
+        [
+          {
+            "node": "Extract Executives",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Executives": {
+      "main": [
+        [
+          {
+            "node": "Apollo People Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apollo People Search": {
+      "main": [
+        [
+          {
+            "node": "Extract Apollo ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Apollo ID": {
+      "main": [
+        [
+          {
+            "node": "Apollo Reveal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apollo Reveal": {
+      "main": [
+        [
+          {
+            "node": "Parse Apollo Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Apollo Results": {
+      "main": [
+        [
+          {
+            "node": "IF - Apollo Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Apollo Found?": {
+      "main": [
+        [
+          {
+            "node": "Unified Schema Normalization",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Serper LinkedIn Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Serper LinkedIn Search": {
+      "main": [
+        [
+          {
+            "node": "Parse Serper Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Serper Results": {
+      "main": [
+        [
+          {
+            "node": "Prospeo Enrichment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prospeo Enrichment": {
+      "main": [
+        [
+          {
+            "node": "Parse Prospeo Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Prospeo Results": {
+      "main": [
+        [
+          {
+            "node": "IF - Prospeo Email Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Prospeo Email Found?": {
+      "main": [
+        [
+          {
+            "node": "Unified Schema Normalization",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Snov Auth",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Snov Auth": {
+      "main": [
+        [
+          {
+            "node": "Snov Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Snov Search": {
+      "main": [
+        [
+          {
+            "node": "Parse Snov Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Snov Results": {
+      "main": [
+        [
+          {
+            "node": "IF - Snov Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Snov Found?": {
+      "main": [
+        [
+          {
+            "node": "Unified Schema Normalization",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Hunter Email Finder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hunter Email Finder": {
+      "main": [
+        [
+          {
+            "node": "IF - Hunter Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Hunter Found?": {
+      "main": [
+        [
+          {
+            "node": "Hunter Email Verifier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Parse Hunter Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hunter Email Verifier": {
+      "main": [
+        [
+          {
+            "node": "Parse Hunter Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Hunter Results": {
+      "main": [
+        [
+          {
+            "node": "Unified Schema Normalization",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unified Schema Normalization": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets - Write Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Sheets - Write Results": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}
