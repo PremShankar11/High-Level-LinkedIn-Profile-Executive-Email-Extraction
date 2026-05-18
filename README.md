@@ -200,22 +200,6 @@ Trigger manually or connect to a scheduler.
 
 ---
 
-# Recommended Improvements
-
-Potential future enhancements:
-
-- AI-based executive extraction using LLMs
-- CRM integrations (HubSpot, Salesforce)
-- PostgreSQL data storage
-- Queue-based scaling
-- Retry/error handling layer
-- Duplicate detection
-- Email confidence scoring
-- Proxy rotation
-- Multi-threaded execution
-
----
-
 # Important Notes
 
 - Respect API rate limits
