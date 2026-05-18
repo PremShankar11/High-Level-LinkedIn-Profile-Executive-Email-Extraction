@@ -1,4 +1,4 @@
-# Leadership Contact Extraction & Email Enrichment Automation
+# High-Level-LinkedIn-Profile-Executive-Email-Extraction
 
 A production-grade n8n automation workflow for extracting executive leadership contacts, discovering LinkedIn profiles, enriching business emails, and exporting verified lead data into Google Sheets.
 
