@@ -225,12 +225,6 @@ Potential future enhancements:
 
 ---
 
-# License
-
-MIT License
-
----
-
 # Author
 
 Built using n8n workflow automation and multi-provider lead enrichment architecture.
